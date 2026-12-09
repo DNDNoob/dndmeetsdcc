@@ -55,10 +55,18 @@ npm run npc-voices
 
 - Only runs model calls while the DM has an episode open in Show Time; otherwise it sleeps. It keeps the computer awake during a game.
 - **Best quality** uses `qwen3:8b`, **Fast** uses `qwen3:4b-instruct-2507-q4_K_M`, the quickest on the DM laptop (DM picks in the chat settings). If there isn't enough free memory for Best quality, or it fails to load, it uses Fast and says so in the chat.
-- Unloads the model after 15 minutes without activity.
+- Unloads the model after 20 minutes without activity (direct Ollama; in queue mode the queue frees memory itself).
 - Secrets are only added to the prompt after the DM unlocks them.
 - Remembers conversations: when a chat with an NPC has been quiet for 2 minutes, the model saves a few memory notes and how the NPC feels about each crawler (`npcAi/memories`), and they go into that NPC's prompt from then on.
 - A Persuasion roll (from the crawler's profile) that meets the NPC's Persuasion DC asks the DM to unlock the secret; one try per crawler per NPC each noncombat turn.
+
+## Keeping the model warm during a game
+
+- When a game opens in Show Time and this script is the brain, it loads the model straight away (`/api/generate` with `keep_alive: 30m`, no prompt), so the first NPC line is fast. This works in queue and direct mode.
+- In queue mode it also holds the queue: `POST <queue>/keepwarm` with `{"source","model","minutes":10,"reason":"D&D game live"}`, sent on going live and every 5 minutes after. While held, the queue pauses image/music/tool jobs so the chat model stays loaded. `<queue>` is `OLLAMA_URL` without the trailing `/ollama` or `/ollama-<name>`; `source` is `<name>` (default `dnd-live`).
+- The hold is released (`minutes: 0`) when no game is live, after `NPC_UNLOAD_MINUTES` (20) with nobody talking, and on shutdown. It starts again with the next NPC line.
+- An older queue without `/keepwarm` is logged once and ignored.
+- `http://127.0.0.1:7796` shows `keepWarm: { model, until }` (or `null`).
 
 ## Settings (optional, in `.env.npc` or the environment)
 
@@ -74,6 +82,6 @@ npm run npc-voices
 | `NPC_COOLDOWN_SECONDS` | `20` | Gap between lines from the same NPC |
 | `NPC_IDLE_SECONDS` | `60` | Silence before an NPC may mutter |
 | `NPC_NEAR_DISTANCE` | `12` | How close (map %) counts as "next to" an NPC |
-| `NPC_UNLOAD_MINUTES` | `15` | Idle time before unloading the model |
+| `NPC_UNLOAD_MINUTES` | `20` | Idle time before unloading the model (and releasing the queue hold) |
 | `NPC_MEMORY_QUIET_SECONDS` | `120` | How long a conversation with an NPC must be quiet before it's saved to the NPC's memory |
 | `NPC_QUALITY_MIN_FREE_GB` / `NPC_FAST_MIN_FREE_GB` | `4` / `2.5` | Free memory needed for each model |

@@ -79,7 +79,7 @@ export class NpcRoom {
    * @param {string} opts.roomId
    * @param {string} [opts.name]
    * @param {'online'|'laptop'} opts.role
-   * @param {object} opts.llm  { generate({tier, system, user, maxTokens, temperature}) → {text, label}, prepare?(tier) → {label, note, busy}, idle?() }
+   * @param {object} opts.llm  { generate({tier, system, user, maxTokens, temperature}) → {text, label}, prepare?(tier) → {label, note, busy}, idle?(), warm?(tier, {model}) }
    * @param {object} [opts.config]
    * @param {(...a: unknown[]) => void} [opts.log]
    * @param {(...a: unknown[]) => void} [opts.warn]
@@ -202,6 +202,11 @@ export class NpcRoom {
     this.tick = setInterval(() => this.onTick(), 5_000);
     this.onLiveChange(true);
     this.publishStatus();
+    // Load the PC model as the game opens so the first line is quick (adapter hook, optional)
+    if (this.role === 'laptop' && this.llm.warm) {
+      const tier = this.settings.model === 'fast' ? 'fast' : 'quality';
+      Promise.resolve(this.llm.warm(tier, { model: this.settings.localModel })).catch((e) => this.warn(`[${this.name}] warm-up failed:`, e.message));
+    }
   }
 
   stop() {

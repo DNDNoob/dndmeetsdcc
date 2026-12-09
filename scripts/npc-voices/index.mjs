@@ -26,6 +26,7 @@ import {
   initializeFirestore, collection, onSnapshot, query, where, getDocs, doc, setDoc, connectFirestoreEmulator,
 } from 'firebase/firestore';
 import { NpcRoom, DEFAULT_NPC_CONFIG } from '../../src/lib/npc/engine.mjs';
+import { createKeepWarm } from './keepwarm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -72,7 +73,7 @@ const ENGINE_CONFIG = {
   npcCooldownMs: num(env.NPC_COOLDOWN_SECONDS, DEFAULT_NPC_CONFIG.npcCooldownMs / 1000) * 1000,
   globalGapMs: num(env.NPC_GLOBAL_GAP_SECONDS, DEFAULT_NPC_CONFIG.globalGapMs / 1000) * 1000,
   idleSilenceMs: num(env.NPC_IDLE_SECONDS, DEFAULT_NPC_CONFIG.idleSilenceMs / 1000) * 1000,
-  unloadAfterMs: num(env.NPC_UNLOAD_MINUTES, DEFAULT_NPC_CONFIG.unloadAfterMs / 60_000) * 60_000,
+  unloadAfterMs: num(env.NPC_UNLOAD_MINUTES, 20) * 60_000,
   memoryQuietMs: num(env.NPC_MEMORY_QUIET_SECONDS, DEFAULT_NPC_CONFIG.memoryQuietMs / 1000) * 1000,
 };
 
@@ -220,12 +221,22 @@ async function chooseModel(choice, localModel) {
   return { model: null, busy: true, note: 'Your PC is busy: not enough free memory to run a model' };
 }
 
+// Queue hold: keeps the chat model loaded while a game is live (queue mode only)
+const keepWarm = createKeepWarm({
+  ollamaUrl: CONFIG.ollamaUrl, viaQueue: CONFIG.viaQueue,
+  getModel: () => ollamaLlm.chosen || CONFIG.models.fast,
+  anyLive: () => [...rooms.values()].some((r) => r.live),
+  log, warn,
+});
+
 /** The engine's model adapter for Ollama on this computer. */
 const ollamaLlm = {
   chosen: null,
   async prepare(tier, opts) {
+    const resumed = keepWarm.onActivity();
     const { model, note, busy } = await chooseModel(tier, opts?.model);
     this.chosen = model;
+    if (resumed) keepWarm.refresh();
     return { label: model, note, busy };
   },
   async generate({ system, user, maxTokens, temperature, json }) {
@@ -240,7 +251,19 @@ const ollamaLlm = {
       return { text: await chat(this.chosen, system, user, { maxTokens, temperature, json }), label: this.chosen };
     }
   },
-  idle: () => unloadAll(),
+  /** Game opened: load the model now so the first line is fast. Works through the queue and straight to Ollama. */
+  async warm(tier, opts) {
+    const { model } = await chooseModel(tier, opts?.model);
+    if (!model) return;
+    this.chosen = model;
+    keepWarm.refresh();
+    await ollama('/api/generate', { model, keep_alive: '30m' });
+    log(`Loaded ${model} for the game`);
+  },
+  idle() {
+    keepWarm.onIdle();
+    return unloadAll();
+  },
 };
 
 /** The PC brain is the local model only: online models run in the DM's browser (and cover when the PC is offline). */
@@ -270,6 +293,7 @@ function setKeepAwake(on) {
 const rooms = new Map();
 function onRoomsChanged() {
   setKeepAwake([...rooms.values()].some((r) => r.live));
+  keepWarm.onRoomsChanged();
 }
 
 // ── presence (npcAi/pc) and the local status page ───────────────────────────
@@ -296,6 +320,7 @@ function startStatusServer() {
     res.end(JSON.stringify({
       ok: true, host: os.hostname(), viaQueue: CONFIG.viaQueue, ollamaUrl: CONFIG.ollamaUrl,
       models: lastModels ?? [],
+      keepWarm: keepWarm.status(),
       rooms: [...rooms.entries()].map(([id, r]) => ({ id, name: r.name, live: !!r.live })),
       startedAt: new Date(startedAt).toISOString(),
     }));
@@ -364,6 +389,7 @@ async function main() {
     await Promise.all([...rooms.keys()].map((id) =>
       setDoc(doc(db, `rooms/${id}/npcAi/pc`), { heartbeatAt: 0 }, { merge: true }).catch(() => {}))); // offline: online models cover
     statusServer?.close();
+    await keepWarm.release().catch(() => {});
     await unloadAll().catch(() => {});
     setTimeout(() => process.exit(0), 1500);
   };

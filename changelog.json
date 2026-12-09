@@ -4,7 +4,8 @@
     "features": [
       "💻 The NPC \"Laptop\" brain is now \"My PC\". It can run always-on on the main PC, reached through the job queue, and starts with Windows and updates itself",
       "💻 My PC lists every model installed on the PC in a new PC model picker (or leave it on Automatic for Best quality / Fast)",
-      "💻 When your PC goes offline for 5 minutes the online models cover NPC voices automatically, and the chat header says so. They hand back when the PC returns"
+      "💻 When your PC goes offline for 5 minutes the online models cover NPC voices automatically, and the chat header says so. They hand back when the PC returns",
+      "💻 My PC loads its model as soon as Show Time opens and keeps it loaded (and holds the job queue's other jobs back) until nobody has talked to an NPC for 20 minutes, so NPC lines stay quick"
     ],
     "fixes": []
   },
