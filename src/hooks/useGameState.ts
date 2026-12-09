@@ -30,6 +30,7 @@ import {
   ChatMessage,
   NpcAiSettings,
   NpcAiStatus,
+  NpcAiPc,
   NpcSecretEntry,
   NpcGeneratedPersonality,
   NpcMemory,
@@ -3206,6 +3207,10 @@ export const useGameState = () => {
     () => (npcAiDocs.find(d => d.id === 'settings') as unknown as NpcAiSettings | undefined) ?? null,
     [npcAiDocs]
   );
+  const npcAiPc = useMemo(
+    () => (npcAiDocs.find(d => d.id === 'pc') as unknown as NpcAiPc | undefined) ?? null,
+    [npcAiDocs]
+  );
   const npcAiStatus = useMemo(
     () => (npcAiDocs.find(d => d.id === 'status') as unknown as NpcAiStatus | undefined) ?? null,
     [npcAiDocs]
@@ -3637,6 +3642,7 @@ export const useGameState = () => {
     chatMessages,
     npcAiSettings,
     npcAiStatus,
+    npcAiPc,
     npcSecrets,
     npcPersonalities,
     npcMemories,

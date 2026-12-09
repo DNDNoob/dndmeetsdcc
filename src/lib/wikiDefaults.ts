@@ -1600,14 +1600,14 @@ Open the Game Chat and tap the gear icon:
 - **NPC voices**: turn the feature on or off for this campaign
 - **Spoken voices**: read NPC lines aloud on every device, with a voice per NPC (see Spoken Voices above)
 - **Keys**: free Groq and Gemini keys (and an ElevenLabs key for voices), saved only in this browser
-- **NPC brain**: **Online** or **Laptop** (see below)
-- **Model**: **Best quality** (bigger, slower) or **Fast** (smaller, quicker). On the Laptop brain, Fast uses qwen3:4b-instruct-2507, the quickest model on the DM laptop
+- **NPC brain**: **Online** or **My PC** (see below)
+- **Model**: **Best quality** (bigger, slower) or **Fast** (smaller, quicker). On the My PC brain, Fast uses qwen3:4b-instruct-2507. My PC also has a **PC model** list of every model installed on the PC; leave it on **Automatic** to use Best quality / Fast
 - **Mute all NPCs**, or mute one NPC
 - **Secret** lock/unlock per NPC
 - **Memory** per NPC (brain icon): see and edit what it remembers
 - **Clear chat** for the current episode
 
-The dot next to the chat button is green when an NPC brain is listening. The chat header says which one is answering, for example "NPC voices online" or "Laptop covering".
+The dot next to the chat button is green when an NPC brain is listening. The chat header says which one is answering, for example "NPC voices online" or "My PC covering".
 
 ## Spoken Voices
 
@@ -1670,15 +1670,15 @@ The AI runs in the DM's own browser using free online models. Nothing to install
 1. Get a free key from [Groq](https://console.groq.com/keys) and, as a backup, one from [Google AI Studio](https://aistudio.google.com/apikey) (Gemini).
 2. In the chat settings, paste them into **Groq key** and **Gemini key**.
 
-NPCs use Groq first. If Groq's free requests run out, they switch to Gemini automatically, and the chat header says so. If both run out, the laptop covers when it is running; otherwise NPCs stay quiet until the free limit resets.
+NPCs use Groq first. If Groq's free requests run out, they switch to Gemini automatically, and the chat header says so. If both run out, your PC covers when it is running; otherwise NPCs stay quiet until the free limit resets.
 
 The keys are saved only in that browser on that device. They are never stored in the game or shared with players, so add them again if you DM from another device or browser. Only one tab runs the NPCs at a time.
 
-### Laptop
+### My PC
 
-The AI runs on the DM's computer with [Ollama](https://ollama.com), so nothing is sent to an outside service. A one-time installer sets it up; setup steps are in \`scripts/npc-voices/README.md\` in the project repository. Laptop mode only uses this local model, never Groq or Gemini. Pick it when you want the local AI; the Online brain is enough whenever the DM tab is open.
+The AI runs on your own computer with [Ollama](https://ollama.com), so nothing is sent to an outside service. A one-time installer sets it up; setup steps are in \`scripts/npc-voices/README.md\` in the project repository. My PC mode uses only the local models, never Groq or Gemini, as long as the PC is up. The PC can be an always-on main PC that reaches its models through a job queue, starts with Windows and updates itself. The settings show \`Online: <PC name>, N models\` and the PC's installed models. If the PC stops reporting for 5 minutes (off, asleep or the program stopped), the online models cover automatically (they need Groq or Gemini keys in the DM's browser) and the chat header says "Your PC is offline: online models covering"; My PC takes over again when it is back. Run only one NPC voices program at a time, or NPCs answer twice. Pick it when you want the local AI; the Online brain is enough whenever the DM tab is open. The PC loads its model when Show Time opens and keeps it loaded until nobody has talked to an NPC for 20 minutes.
 
-If no brain is available (no keys, laptop off or asleep, or out of memory), the chat still works and NPCs just stay quiet. The chat header says why.`,
+If no brain is available (no keys, your PC off or asleep, or out of memory), the chat still works and NPCs just stay quiet. The chat header says why.`,
   },
   {
     id: 'languages',

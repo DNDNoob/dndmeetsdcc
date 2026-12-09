@@ -9,6 +9,7 @@ import {
   type Mob,
   type NpcAiSettings,
   type NpcAiStatus,
+  type NpcAiPc,
   type NpcSecretEntry,
   type NpcSecretState,
   type NpcModelChoice,
@@ -17,6 +18,7 @@ import {
   type NpcSpeechVoice,
   type TranslateMode,
   isNpcAiOnline,
+  isNpcPcStale,
   npcFeelingWord,
   NPC_MEMORY_MAX_NOTES,
   baseMobId,
@@ -57,6 +59,7 @@ interface NpcChatPanelProps {
   mentionables?: NpcChatMentionable[]; // who @ can pick (players: only mobs within talking range)
   aiSettings: NpcAiSettings | null;
   aiStatus: NpcAiStatus | null;
+  aiPc?: NpcAiPc | null;
   secrets: Record<string, NpcSecretEntry>;
   onSend: (text: string, viaVoice: boolean, toMobIds?: string[], language?: string) => void | Promise<void>;
   /** How each line reads for this viewer (languages and translators). Without it every line shows as written. */
@@ -95,7 +98,7 @@ const formatTime = (ms: number) =>
 
 /** Shared in-game chat for Show Time, with NPC voices status and DM controls. */
 export const NpcChatPanel: React.FC<NpcChatPanelProps> = ({
-  messages, author, isAdmin, mobs, npcsOnMap, mentionables = [], aiSettings, aiStatus, secrets,
+  messages, author, isAdmin, mobs, npcsOnMap, mentionables = [], aiSettings, aiStatus, aiPc = null, secrets,
   onSend, onUpdateSettings, onSetSecretState, memories = {}, onSetMemory, onClearChat, npcKeys, onChangeNpcKeys,
   readLine, speakLanguages = [], translateMode = "off", onSetTranslateMode, onTranslate,
   speechMuted = false, speechVolume = 0.9, onSetSpeechPrefs, mutedSpeakers = [], onToggleSpeakerMuted,
@@ -219,16 +222,22 @@ export const NpcChatPanel: React.FC<NpcChatPanelProps> = ({
   const hasKey = !!(npcKeys?.groq?.trim() || npcKeys?.gemini?.trim());
   const laptopCovering = online && brain === "online" && aiStatus?.runner === "laptop";
 
+  const pcStale = brain === "laptop" && isNpcPcStale(aiPc, now);
+  const pcModels = aiPc?.models ?? [];
+  const localModel = aiSettings?.localModel ?? "";
+
   const statusLabel = !enabled
     ? "NPC voices off"
     : isAdmin && brain === "online" && npcKeys && !hasKey && !online
       ? "Add a key in settings"
+      : pcStale && online
+        ? "Your PC is offline: online models covering"
       : !online
-        ? brain === "laptop" ? "NPC voices offline: laptop isn't running" : "NPC voices offline"
+        ? brain === "laptop" ? "NPC voices offline: your PC isn't running" : "NPC voices offline"
         : aiStatus?.busy
-          ? "NPC voices offline: laptop busy"
+          ? "NPC voices offline: your PC is busy"
           : laptopCovering
-            ? "Laptop covering"
+            ? "My PC covering"
             : "NPC voices online";
   const statusColor = !enabled || !online || aiStatus?.busy ? "bg-muted-foreground" : "bg-green-500";
 
@@ -447,7 +456,7 @@ export const NpcChatPanel: React.FC<NpcChatPanelProps> = ({
                 <div className="flex items-center justify-between gap-2">
                   <span>NPC brain</span>
                   <div className="flex border border-border">
-                    {([["online", "Online"], ["laptop", "Laptop"]] as const).map(([value, label]) => (
+                    {([["online", "Online"], ["laptop", "My PC"]] as const).map(([value, label]) => (
                       <button
                         key={value}
                         type="button"
@@ -487,10 +496,16 @@ export const NpcChatPanel: React.FC<NpcChatPanelProps> = ({
                   </div>
                 )}
                 {brain === "laptop" && (
-                  <p className="text-muted-foreground">Uses only the local AI model in the NPC voices program on the DM computer. No Groq or Gemini.</p>
+                  <p className="text-muted-foreground" data-testid="npc-pc-status">
+                    {!aiPc
+                      ? "Uses the AI models on your PC through the NPC voices program. No Groq or Gemini unless your PC goes offline."
+                      : pcStale
+                        ? `Offline since ${aiPc.heartbeatAt ? new Date(aiPc.heartbeatAt).toLocaleString() : "it was shut down"}; online models are covering.`
+                        : `Online: ${aiPc.host ?? "your PC"}, ${pcModels.length} model${pcModels.length === 1 ? "" : "s"}`}
+                  </p>
                 )}
                 {laptopCovering && (
-                  <p className="text-accent">Free online limits used up for now: the laptop is covering.</p>
+                  <p className="text-accent">Free online limits used up for now: your PC is covering.</p>
                 )}
                 <div className="flex items-center justify-between gap-2">
                   <span>Model</span>
@@ -507,6 +522,23 @@ export const NpcChatPanel: React.FC<NpcChatPanelProps> = ({
                     ))}
                   </div>
                 </div>
+                {brain === "laptop" && (
+                  <label className="flex items-center justify-between gap-2">
+                    <span>PC model</span>
+                    <select
+                      value={localModel}
+                      onChange={(e) => onUpdateSettings?.({ localModel: e.target.value })}
+                      className="min-w-0 max-w-[60%] bg-muted border border-border px-2 py-0.5 text-xs"
+                      data-testid="npc-local-model"
+                    >
+                      <option value="">Automatic</option>
+                      {localModel && !pcModels.some(m => m.name === localModel) && <option value={localModel}>{localModel}</option>}
+                      {pcModels.map(m => (
+                        <option key={m.name} value={m.name}>{`${m.name} (${m.sizeGB} GB)`}</option>
+                      ))}
+                    </select>
+                  </label>
+                )}
                 <label className="flex items-center justify-between gap-2">
                   <span>Mute all NPCs</span>
                   <Switch checked={!!aiSettings?.mutedAll} onCheckedChange={(v) => onUpdateSettings?.({ mutedAll: v })} />

@@ -1681,6 +1681,7 @@ export interface NpcAiSettings {
   model?: NpcModelChoice;   // default 'quality'
   mutedAll?: boolean;
   mutedMobIds?: string[];
+  localModel?: string;      // My PC brain: an installed model to use instead of the Best quality/Fast pick
   brain?: NpcBrain;         // where NPC lines are written; default 'online'
   speech?: boolean;         // Spoken voices: the DM's browser reads NPC lines aloud (default off)
   voices?: Record<string, NpcSpeechVoice>; // DM's voice picks by mob id (creature copies share one)
@@ -1711,6 +1712,15 @@ export interface NpcAiStatus {
   thinking?: { mobId: string; mapId?: string; x?: number; y?: number; since: number } | null;
 }
 
+/** Written by the PC script: rooms/{roomId}/npcAi/pc (presence + the models installed on the PC) */
+export interface NpcAiPc {
+  id: 'pc';
+  heartbeatAt?: number;     // epoch ms; 0 = shut down
+  host?: string;
+  viaQueue?: boolean;
+  models?: { name: string; sizeGB: number }[];
+}
+
 export type NpcSecretState = 'locked' | 'pending' | 'unlocked';
 
 /** Per-NPC secret state: rooms/{roomId}/npcAi/secrets → { [mobId]: NpcSecretEntry } */
@@ -1723,6 +1733,12 @@ export interface NpcSecretEntry {
 export const NPC_STATUS_STALE_MS = 90_000;
 export const isNpcAiOnline = (status: NpcAiStatus | null | undefined, now = Date.now()): boolean =>
   !!status?.heartbeatAt && now - status.heartbeatAt < NPC_STATUS_STALE_MS;
+
+/** The PC brain counts as offline when its npcAi/pc heartbeat is older than this (same rule as the engine's whoRuns). */
+export const NPC_PC_STALE_MS = 5 * 60_000;
+/** True when a PC presence doc exists but its heartbeat is stale (or 0 = shut down). No doc = older script, not stale. */
+export const isNpcPcStale = (pc: NpcAiPc | null | undefined, now = Date.now()): boolean =>
+  !!pc && !((pc.heartbeatAt ?? 0) > now - NPC_PC_STALE_MS);
 
 export interface EpisodeMobPlacement {
   mobId: string;

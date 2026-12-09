@@ -17,14 +17,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
+import http from 'http';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, connectAuthEmulator } from 'firebase/auth';
 import {
-  initializeFirestore, collection, onSnapshot, query, where, getDocs, connectFirestoreEmulator,
+  initializeFirestore, collection, onSnapshot, query, where, getDocs, doc, setDoc, connectFirestoreEmulator,
 } from 'firebase/firestore';
 import { NpcRoom, DEFAULT_NPC_CONFIG } from '../../src/lib/npc/engine.mjs';
+import { createKeepWarm } from './keepwarm.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
@@ -48,8 +50,16 @@ const NPC_ENV_FILE = path.join(ROOT, '.env.npc');
 const env = { ...loadEnvFile(path.join(ROOT, '.env')), ...loadEnvFile(NPC_ENV_FILE), ...process.env };
 const num = (v, d) => (v !== undefined && v !== '' && !Number.isNaN(Number(v)) ? Number(v) : d);
 
+const OLLAMA_URL = (env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
+// Queue mode: OLLAMA_URL points at the main PC's job queue (/ollama or /ollama-<name>), which speaks Ollama's API
+// and manages GPU turns and memory itself.
+const urlPath = (() => { try { return new URL(OLLAMA_URL).pathname; } catch { return ''; } })();
+
 const CONFIG = {
-  ollamaUrl: (env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, ''),
+  ollamaUrl: OLLAMA_URL,
+  viaQueue: env.NPC_VIA_QUEUE === '1' || /^\/ollama(-[^/]+)?\/?$/.test(urlPath),
+  statusPort: num(env.NPC_STATUS_PORT, 7796),
+  presenceMs: num(env.NPC_PRESENCE_SECONDS, 120) * 1000,
   // The 4B instruct model was the quickest on the DM laptop (about 0.3 s a line, all on the GPU); qwen3:14b no longer fits in its free memory
   models: { quality: env.NPC_MODEL_QUALITY || 'qwen3:8b', fast: env.NPC_MODEL_FAST || 'qwen3:4b-instruct-2507-q4_K_M' },
   // Free RAM needed before loading each model (GB). Bigger models split across GPU and RAM.
@@ -63,7 +73,7 @@ const ENGINE_CONFIG = {
   npcCooldownMs: num(env.NPC_COOLDOWN_SECONDS, DEFAULT_NPC_CONFIG.npcCooldownMs / 1000) * 1000,
   globalGapMs: num(env.NPC_GLOBAL_GAP_SECONDS, DEFAULT_NPC_CONFIG.globalGapMs / 1000) * 1000,
   idleSilenceMs: num(env.NPC_IDLE_SECONDS, DEFAULT_NPC_CONFIG.idleSilenceMs / 1000) * 1000,
-  unloadAfterMs: num(env.NPC_UNLOAD_MINUTES, DEFAULT_NPC_CONFIG.unloadAfterMs / 60_000) * 60_000,
+  unloadAfterMs: num(env.NPC_UNLOAD_MINUTES, 20) * 60_000,
   memoryQuietMs: num(env.NPC_MEMORY_QUIET_SECONDS, DEFAULT_NPC_CONFIG.memoryQuietMs / 1000) * 1000,
 };
 
@@ -157,7 +167,20 @@ async function chat(model, system, user, { maxTokens = 80, temperature = 0.8, js
   return res.message?.content ?? '';
 }
 
+/** Installed models from GET /api/tags: [{ name, sizeGB }], or null when the model server isn't answering. */
+async function installedModels() {
+  try {
+    const tags = await ollama('/api/tags');
+    return (tags.models || [])
+      .map((m) => ({ name: m.name || m.model, sizeGB: Math.round(((m.size || 0) / 1024 ** 3) * 10) / 10 }))
+      .filter((m) => m.name && !/embed|rerank/i.test(m.name))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch { return null; }
+}
+
 async function unloadAll() {
+  // Through the queue an unload costs a GPU turn or a cloud call, and the queue frees memory itself
+  if (CONFIG.viaQueue) return;
   const names = (await loadedModels()) || [];
   for (const name of names) {
     try { await ollama('/api/generate', { model: name, keep_alive: 0 }); } catch { /* already gone */ }
@@ -168,30 +191,52 @@ async function unloadAll() {
 const freeGB = () => os.freemem() / 1024 ** 3;
 
 /**
- * Pick the model to use: the DM's choice if it fits in memory, else the fast one.
- * Returns { model, note, busy }.
+ * Pick the model to use: the DM's pick (localModel) or the Best quality / Fast choice if it fits in memory,
+ * else the fast one. Returns { model, note, busy }. In queue mode the queue manages memory, so no RAM checks.
  */
-async function chooseModel(choice) {
+async function chooseModel(choice, localModel) {
   const loaded = (await loadedModels()) ?? null;
-  if (loaded === null) return { model: null, busy: true, note: "Ollama isn't running on the DM's computer" };
+  if (loaded === null) return { model: null, busy: true, note: "The PC's model server isn't answering" };
+  const fits = (name, tier) => CONFIG.viaQueue || loaded.includes(name) || freeGB() >= CONFIG.minFreeGB[tier];
   const want = choice === 'fast' ? 'fast' : 'quality';
-  const wantModel = CONFIG.models[want];
-  if (loaded.includes(wantModel) || freeGB() >= CONFIG.minFreeGB[want]) return { model: wantModel, note: '' };
-  if (want === 'quality') {
-    const fast = CONFIG.models.fast;
-    if (loaded.includes(fast) || freeGB() >= CONFIG.minFreeGB.fast) {
-      return { model: fast, note: 'Using the Fast model: close other apps on the DM computer for Best quality' };
+  let wantModel = CONFIG.models[want];
+  let note = '';
+  if (localModel) {
+    const installed = await installedModels();
+    if (installed === null) return { model: null, busy: true, note: "The PC's model server isn't answering" };
+    if (installed.some((m) => m.name === localModel)) {
+      if (fits(localModel, 'quality')) return { model: localModel, note: '' };
+      wantModel = null; // too big for the free memory right now: fall back to the fast model
+    } else {
+      note = `${localModel} isn't installed on the PC; using ${CONFIG.models[want]}`;
     }
   }
-  return { model: null, busy: true, note: 'Laptop busy: not enough free memory to run a model' };
+  if (wantModel && fits(wantModel, want)) return { model: wantModel, note };
+  if (want === 'quality' || !wantModel) {
+    const fast = CONFIG.models.fast;
+    if (fits(fast, 'fast')) {
+      return { model: fast, note: note || 'Using the Fast model: close other apps on the PC for Best quality' };
+    }
+  }
+  return { model: null, busy: true, note: 'Your PC is busy: not enough free memory to run a model' };
 }
+
+// Queue hold: keeps the chat model loaded while a game is live (queue mode only)
+const keepWarm = createKeepWarm({
+  ollamaUrl: CONFIG.ollamaUrl, viaQueue: CONFIG.viaQueue,
+  getModel: () => ollamaLlm.chosen || CONFIG.models.fast,
+  anyLive: () => [...rooms.values()].some((r) => r.live),
+  log, warn,
+});
 
 /** The engine's model adapter for Ollama on this computer. */
 const ollamaLlm = {
   chosen: null,
-  async prepare(tier) {
-    const { model, note, busy } = await chooseModel(tier);
+  async prepare(tier, opts) {
+    const resumed = keepWarm.onActivity();
+    const { model, note, busy } = await chooseModel(tier, opts?.model);
     this.chosen = model;
+    if (resumed) keepWarm.refresh();
     return { label: model, note, busy };
   },
   async generate({ system, user, maxTokens, temperature, json }) {
@@ -206,10 +251,22 @@ const ollamaLlm = {
       return { text: await chat(this.chosen, system, user, { maxTokens, temperature, json }), label: this.chosen };
     }
   },
-  idle: () => unloadAll(),
+  /** Game opened: load the model now so the first line is fast. Works through the queue and straight to Ollama. */
+  async warm(tier, opts) {
+    const { model } = await chooseModel(tier, opts?.model);
+    if (!model) return;
+    this.chosen = model;
+    keepWarm.refresh();
+    await ollama('/api/generate', { model, keep_alive: '30m' });
+    log(`Loaded ${model} for the game`);
+  },
+  idle() {
+    keepWarm.onIdle();
+    return unloadAll();
+  },
 };
 
-/** The laptop brain is the local model only: online models run in the DM's browser. */
+/** The PC brain is the local model only: online models run in the DM's browser (and cover when the PC is offline). */
 const laptopLlm = () => ollamaLlm;
 
 // ── keep the computer awake while a game runs (Windows) ──────────────────────
@@ -236,6 +293,46 @@ function setKeepAwake(on) {
 const rooms = new Map();
 function onRoomsChanged() {
   setKeepAwake([...rooms.values()].some((r) => r.live));
+  keepWarm.onRoomsChanged();
+}
+
+// ── presence (npcAi/pc) and the local status page ───────────────────────────
+
+const startedAt = Date.now();
+let lastModels;          // last model list written (null = fetch failed, undefined = none yet)
+let presenceTimer = null;
+let statusServer = null;
+
+async function writePresence(extra = {}) {
+  const models = await installedModels();
+  lastModels = models;
+  const data = {
+    heartbeatAt: Date.now(), host: os.hostname(), viaQueue: CONFIG.viaQueue,
+    ...(models ? { models } : {}), ...extra,
+  };
+  await Promise.all([...rooms.keys()].map((id) =>
+    setDoc(doc(db, `rooms/${id}/npcAi/pc`), data, { merge: true }).catch((e) => warn(`presence for ${id}:`, e.message))));
+}
+
+function startStatusServer() {
+  statusServer = http.createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({
+      ok: true, host: os.hostname(), viaQueue: CONFIG.viaQueue, ollamaUrl: CONFIG.ollamaUrl,
+      models: lastModels ?? [],
+      keepWarm: keepWarm.status(),
+      rooms: [...rooms.entries()].map(([id, r]) => ({ id, name: r.name, live: !!r.live })),
+      startedAt: new Date(startedAt).toISOString(),
+    }));
+  });
+  statusServer.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      log('NPC voices is already running');
+      process.exit(0);
+    }
+    warn('Status server:', err.message);
+  });
+  return new Promise((resolve) => statusServer.listen(CONFIG.statusPort, '127.0.0.1', resolve));
 }
 
 async function main() {
@@ -247,6 +344,7 @@ async function main() {
     console.error('Not set up yet. Run: node scripts/npc-voices/index.mjs --setup --dm <your in-game username>');
     process.exit(1);
   }
+  await startStatusServer(); // single instance: exits if another copy already holds the port
   await signInWithEmailAndPassword(auth, email, password);
   log(`Signed in as NPC voices (${auth.currentUser.uid})`);
 
@@ -260,6 +358,7 @@ async function main() {
 
   const ollamaUp = await loadedModels();
   log(ollamaUp === null ? `Warning: Ollama isn't answering at ${CONFIG.ollamaUrl}` : `Ollama is running at ${CONFIG.ollamaUrl}`);
+  if (CONFIG.viaQueue) log('Queue mode: the job queue manages memory; models are never unloaded from here');
 
   onSnapshot(query(collection(db, 'campaigns'), where('ownerId', '==', dmUid)), (snap) => {
     const ids = new Set(snap.docs.map((d) => d.id));
@@ -276,12 +375,21 @@ async function main() {
       if (!ids.has(id)) { room.dispose(); rooms.delete(id); }
     }
     onRoomsChanged();
+    writePresence().catch(() => {}); // new campaigns get their pc doc straight away
   }, (e) => warn('campaigns listener', e.message));
+
+  // Presence: on the interval only, to stay within Firestore's free tier. The model list is part of each write.
+  presenceTimer = setInterval(() => writePresence().catch(() => {}), CONFIG.presenceMs);
 
   const shutdown = async () => {
     log('Shutting down');
+    clearInterval(presenceTimer);
     for (const room of rooms.values()) room.dispose();
     setKeepAwake(false);
+    await Promise.all([...rooms.keys()].map((id) =>
+      setDoc(doc(db, `rooms/${id}/npcAi/pc`), { heartbeatAt: 0 }, { merge: true }).catch(() => {}))); // offline: online models cover
+    statusServer?.close();
+    await keepWarm.release().catch(() => {});
     await unloadAll().catch(() => {});
     setTimeout(() => process.exit(0), 1500);
   };

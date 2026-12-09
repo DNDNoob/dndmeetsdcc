@@ -1,0 +1,9 @@
+{
+  "_about": "Read by the AI-Router job queue when this repo is cloned under the PC's AI-Hub folder: it pulls fast-forward, and if files changed it stops the process holding the port whose command line contains 'process', then runs 'start' in the repo folder with no window.",
+  "id": "npc-voices",
+  "name": "Game bridge (NPC voices)",
+  "port": 7796,
+  "process": "npc-voices",
+  "start": ["scripts\\npc-voices\\update-start.cmd"],
+  "restart": "always"
+}

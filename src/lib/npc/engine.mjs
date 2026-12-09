@@ -46,11 +46,17 @@ export const DEFAULT_NPC_CONFIG = {
   transcriptLines: 25,       // chat messages the speaker heard, sent with each prompt
   heartbeatMs: 15_000,
   memoryQuietMs: 120_000,    // a conversation this quiet is over and gets saved to memory
+  pcStaleMs: 5 * 60_000,     // the PC brain counts as offline when its npcAi/pc heartbeat is older than this
 };
 
-/** Which brain should be writing NPC lines right now. */
-export function whoRuns(settings, status, now = Date.now()) {
-  if ((settings?.brain ?? 'online') === 'laptop') return 'laptop';
+export function pcIsStale(pc, now = Date.now(), staleMs = DEFAULT_NPC_CONFIG.pcStaleMs) {
+  if (!pc) return false; // no npcAi/pc doc yet (older script): can't tell, so assume it is up
+  return !((pc.heartbeatAt ?? 0) > now - staleMs);
+}
+
+/** Which brain should be writing NPC lines right now. `pc` = npcAi/pc (the PC's presence), if any. */
+export function whoRuns(settings, status, pc, now = Date.now(), staleMs = DEFAULT_NPC_CONFIG.pcStaleMs) {
+  if ((settings?.brain ?? 'online') === 'laptop') return pcIsStale(pc, now, staleMs) ? 'online' : 'laptop';
   if ((status?.onlineOutUntil ?? 0) > now) return 'laptop';
   return 'online';
 }
@@ -73,7 +79,7 @@ export class NpcRoom {
    * @param {string} opts.roomId
    * @param {string} [opts.name]
    * @param {'online'|'laptop'} opts.role
-   * @param {object} opts.llm  { generate({tier, system, user, maxTokens, temperature}) → {text, label}, prepare?(tier) → {label, note, busy}, idle?() }
+   * @param {object} opts.llm  { generate({tier, system, user, maxTokens, temperature}) → {text, label}, prepare?(tier) → {label, note, busy}, idle?(), warm?(tier, {model}) }
    * @param {object} [opts.config]
    * @param {(...a: unknown[]) => void} [opts.log]
    * @param {(...a: unknown[]) => void} [opts.warn]
@@ -95,6 +101,7 @@ export class NpcRoom {
     this.showtime = null;
     this.settings = {};
     this.status = {};
+    this.pc = null;                    // npcAi/pc: presence + model list written by the PC script
     this.secrets = {};
     this.state = {
       mobs: [], crawlers: [], episode: null, combat: null, clock: null,
@@ -129,11 +136,12 @@ export class NpcRoom {
       onSnapshot(ref('showtime-state/current'), (snap) => this.onShowtime(snap.exists() ? snap.data() : null), fail('showtime')),
       onSnapshot(ref('npcAi/settings'), (snap) => { this.settings = snap.exists() ? snap.data() : {}; this.evaluate(); this.publishStatus(); }, fail('settings')),
       onSnapshot(ref('npcAi/status'), (snap) => { this.status = snap.exists() ? snap.data() : {}; this.evaluate(); }, fail('status')),
+      onSnapshot(ref('npcAi/pc'), (snap) => { this.pc = snap.exists() ? snap.data() : null; this.evaluate(); }, fail('pc')),
       onSnapshot(ref('npcAi/secrets'), (snap) => this.onSecrets(snap.exists() ? snap.data() : {}), fail('secrets')),
       onSnapshot(ref('npcAi/personalities'), (snap) => { this.generated = snap.exists() ? snap.data() : {}; }, fail('personalities')),
       onSnapshot(ref('npcAi/memories'), (snap) => { this.memories = snap.exists() ? snap.data() : {}; }, fail('memories')),
     ];
-    // Hand-offs between brains are time based (onlineOutUntil), so re-check regularly
+    // Hand-offs between brains are time based (onlineOutUntil, PC heartbeat going stale), so re-check regularly
     this.evalTimer = setInterval(() => this.evaluate(), 5_000);
   }
 
@@ -157,7 +165,7 @@ export class NpcRoom {
 
   /** Start or stop depending on whether the game is live and this brain is the one that should talk. */
   evaluate() {
-    const want = this.gameLive && this.enabled && whoRuns(this.settings, this.status) === this.role;
+    const want = this.gameLive && this.enabled && whoRuns(this.settings, this.status, this.pc, Date.now(), this.config.pcStaleMs) === this.role;
     if (want && !this.live) this.start();
     else if (!want && this.live) this.stop();
   }
@@ -194,6 +202,11 @@ export class NpcRoom {
     this.tick = setInterval(() => this.onTick(), 5_000);
     this.onLiveChange(true);
     this.publishStatus();
+    // Load the PC model as the game opens so the first line is quick (adapter hook, optional)
+    if (this.role === 'laptop' && this.llm.warm) {
+      const tier = this.settings.model === 'fast' ? 'fast' : 'quality';
+      Promise.resolve(this.llm.warm(tier, { model: this.settings.localModel })).catch((e) => this.warn(`[${this.name}] warm-up failed:`, e.message));
+    }
   }
 
   stop() {
@@ -826,7 +839,7 @@ export class NpcRoom {
           } else {
             this.warn(`[${this.name}] ${job.kind} failed:`, err.message);
             this.note = this.role === 'laptop'
-              ? 'NPC voices hit an error; check the log on the DM computer'
+              ? 'NPC voices hit an error; check the log on your PC'
               : 'NPC voices hit an error; check the browser console';
             this.publishStatus();
           }
@@ -862,7 +875,7 @@ export class NpcRoom {
   /** Ask the adapter which model it will use; updates the status shown in the app. */
   async prepare() {
     const tier = this.settings.model === 'fast' ? 'fast' : 'quality';
-    const info = this.llm.prepare ? await this.llm.prepare(tier) : { label: null, note: '' };
+    const info = this.llm.prepare ? await this.llm.prepare(tier, { model: this.settings.localModel }) : { label: null, note: '' };
     const label = info.label ?? null;
     const note = info.note || '';
     const changed = label !== this.activeModel || note !== this.note || !!info.busy !== this.busy;

@@ -41,7 +41,7 @@ export function createOnlineLlm(getKeys, opts = {}) {
   const restKey = {}; // the key that was resting: a new key gets tried straight away
   const why = {};
   const noExtras = new Set();
-  const covering = opts.laptopFallback ? 'using the laptop model' : "the laptop covers if it's running";
+  const covering = opts.laptopFallback ? "using your PC's model" : "your PC covers if it's running";
 
   const usable = () => {
     const keys = getKeys() || {};
