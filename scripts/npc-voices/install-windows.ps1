@@ -1,11 +1,13 @@
 # Installs NPC voices on a Windows PC with "NPC Voices ON" / "NPC Voices OFF" desktop shortcuts.
 # Usage (from the repo folder):
 #   powershell -ExecutionPolicy Bypass -File scripts\npc-voices\install-windows.ps1 -DmUsername <your in-game username>
-# Add -StartAtSignIn to also start it automatically whenever you sign in to Windows.
+# Add -StartAtSignIn to also start it automatically whenever you sign in to Windows (and restart it if it fails).
+# Add -ViaQueue on the main PC to reach Ollama through the job queue (OLLAMA_URL=http://127.0.0.1:7790/ollama-dnd-live).
 # Re-running is safe: it keeps the existing NPC account and refreshes the shortcuts.
 param(
   [string]$DmUsername,
-  [switch]$StartAtSignIn
+  [switch]$StartAtSignIn,
+  [switch]$ViaQueue
 )
 $ErrorActionPreference = 'Stop'
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..')
@@ -25,12 +27,21 @@ if (-not (Test-Path (Join-Path $repo '.env.npc'))) {
   node scripts\npc-voices\index.mjs --setup --dm $DmUsername | Out-Host
 }
 
+if ($ViaQueue) {
+  # Write or update OLLAMA_URL in .env.npc, keeping every other line
+  $envNpc = Join-Path $repo '.env.npc'
+  $lines = @(Get-Content $envNpc | Where-Object { $_ -notmatch '^\s*OLLAMA_URL\s*=' })
+  $lines += 'OLLAMA_URL=http://127.0.0.1:7790/ollama-dnd-live'
+  Set-Content -Path $envNpc -Value $lines
+  Write-Host 'Set OLLAMA_URL to the job queue in .env.npc.'
+}
+
 $taskName = 'DnD NPC Voices'
 if ($StartAtSignIn) {
   $vbs = Join-Path $repo 'scripts\npc-voices\run-hidden.vbs'
   $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`"" -WorkingDirectory $repo
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+  $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
   Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Description 'Makes NPCs talk in DnD meets DCC games using the local Ollama model.' -Force | Out-Null
 } else {
   Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue

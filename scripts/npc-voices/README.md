@@ -2,7 +2,7 @@
 
 Runs on the DM's computer and makes mobs with an **NPC Personality** talk in Show Time. It watches the DM's live campaigns in Firestore, asks a local [Ollama](https://ollama.com) model for one line of dialogue when something happens, and writes the line to the game chat. The app shows it in a speech bubble over the NPC.
 
-This is the **Laptop** NPC brain: it answers with the local Ollama model only. The game also has an **Online** brain that runs in the DM's browser with free Groq/Gemini keys and needs no install; the DM picks one in the Game Chat settings. When the online brain runs out of free requests, this script covers if it is running. If no brain is available, the chat still works and NPCs stay quiet.
+This is the **My PC** NPC brain (stored as `laptop`): it answers with the local Ollama model only. The game also has an **Online** brain that runs in the DM's browser with free Groq/Gemini keys and needs no install; the DM picks one in the Game Chat settings. When the online brain runs out of free requests, this script covers if it is running. If no brain is available, the chat still works and NPCs stay quiet.
 
 Both brains share the same engine in `src/lib/npc/` (`engine.mjs` for when and who speaks, `brain.mjs` for prompts, `onlineLlm.mjs` for Groq and Gemini). This script adds the Ollama model, the Windows task and keep-awake.
 
@@ -25,6 +25,24 @@ Both brains share the same engine in `src/lib/npc/` (`engine.mjs` for when and w
 To update after pulling new code, run the installer again (no `-DmUsername` needed). To remove it, run `scripts\npc-voices\uninstall-windows.ps1`.
 
 Logs go to `npc-voices.log` in the repo folder.
+
+## Always-on on the main PC
+
+For a PC that is on all the time ("The_Sandbox"), whose models are reached through the local job queue (it speaks Ollama's API at `http://127.0.0.1:7790/ollama-dnd-live` and manages GPU turns and memory):
+
+1. Clone this repo under the PC's **AI-Hub** folder (the job queue's auto-updater looks there).
+2. Copy `.env` and `.env.npc` from the computer that already has them (same NPC account), or run the installer with `-DmUsername` to create them.
+3. From the repo folder run:
+   ```
+   powershell -ExecutionPolicy Bypass -File scripts\npc-voices\install-windows.ps1 -StartAtSignIn -ViaQueue
+   ```
+   `-StartAtSignIn` starts it when you sign in and restarts it if it fails. `-ViaQueue` sets `OLLAMA_URL=http://127.0.0.1:7790/ollama-dnd-live` in `.env.npc` (other lines are kept).
+4. **Auto-update**: `autoupdate.json` at the repo root tells the job queue how to keep it current. It pulls fast-forward; if files changed it stops the process holding port 7796 whose command line contains `npc-voices` and runs `scripts\npc-voices\update-start.cmd` (runs `npm ci` only when `package-lock.json` changed, then starts it hidden).
+5. **Status**: open `http://127.0.0.1:7796` on the PC for JSON with the host, model list, watched campaigns and whether each game is live.
+
+What this mode does differently: it skips the free-memory checks and never unloads models (the queue manages both). It writes `rooms/{roomId}/npcAi/pc` for each campaign every `NPC_PRESENCE_SECONDS` (default 120) with a heartbeat and the installed models, which the game lists in **PC model**. If the heartbeat is older than 5 minutes (PC off, asleep or this script stopped) and the brain is **My PC**, the online brain covers automatically; it hands back when the PC is back.
+
+Run only **one** copy at a time. Turn off the laptop's with `scripts\npc-voices\stop-windows.ps1` (and `uninstall-windows.ps1` so it doesn't start at sign-in), otherwise NPCs answer twice. A second copy on the same PC exits with "NPC voices is already running".
 
 ## Running by hand (any OS)
 
@@ -50,6 +68,9 @@ npm run npc-voices
 |----------|---------|---------|
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address |
 | `NPC_MODEL_QUALITY` / `NPC_MODEL_FAST` | `qwen3:8b` / `qwen3:4b-instruct-2507-q4_K_M` | Models to use |
+| `NPC_VIA_QUEUE` | auto | `1` forces queue mode (also on when the `OLLAMA_URL` path is `/ollama` or `/ollama-<name>`) |
+| `NPC_STATUS_PORT` | `7796` | Local status page port (also makes it single-instance) |
+| `NPC_PRESENCE_SECONDS` | `120` | How often the PC heartbeat and model list are written |
 | `NPC_COOLDOWN_SECONDS` | `20` | Gap between lines from the same NPC |
 | `NPC_IDLE_SECONDS` | `60` | Silence before an NPC may mutter |
 | `NPC_NEAR_DISTANCE` | `12` | How close (map %) counts as "next to" an NPC |

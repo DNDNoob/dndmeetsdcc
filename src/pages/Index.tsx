@@ -243,6 +243,7 @@ const Index = () => {
     chatMessages,
     npcAiSettings,
     npcAiStatus,
+    npcAiPc,
     npcSecrets,
     npcPersonalities,
     npcMemories,
@@ -1431,6 +1432,7 @@ const Index = () => {
                 chatMessages={chatMessages}
                 npcAiSettings={npcAiSettings}
                 npcAiStatus={npcAiStatus}
+                npcAiPc={npcAiPc}
                 npcSecrets={npcSecrets}
                 npcPersonalities={npcPersonalities}
                 npcMemories={npcMemories}
