@@ -30,7 +30,7 @@ import {
   GEMINI_VOICES, GROQ_VOICES, KOKORO_VOICES, engineName, fitVoice, kokoroVoice, voiceLabel, voiceTraits,
   CREATURE_SOUNDS, creatureSoundName,
   type CatalogVoice, type VoiceEngine,
-} from "@/lib/npcSpeech/voices";
+} from "@/lib/npcSpeech/voices.mjs";
 import { useSpeechEngineState } from "@/lib/npcSpeech/engine";
 import { elevenLabsVoices, speakLine, useVoiceServiceState, voiceEnginesInOrder } from "@/lib/npcSpeech/providers";
 

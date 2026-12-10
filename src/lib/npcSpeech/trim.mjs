@@ -7,7 +7,7 @@ const FRAME_MS = 10;
  * zero-crossing rate of a voice) plus any consonant after it, like a final "s". Anything after a
  * pause with no voice in it (static, a click, a breath) is dropped. A clip with no voice is left as is.
  */
-export function trimTrailingNoise(samples: Float32Array, rate: number): Float32Array {
+export function trimTrailingNoise(samples, rate) {
   const frame = Math.max(1, Math.round((rate * FRAME_MS) / 1000));
   const frames = Math.floor(samples.length / frame);
   if (frames < 10) return samples;
@@ -25,8 +25,8 @@ export function trimTrailingNoise(samples: Float32Array, rate: number): Float32A
   }
   const peak = rms.reduce((m, x) => Math.max(m, x), 0);
   if (peak === 0) return samples;
-  const voiced = (f: number) => rms[f] > 0.1 * peak && zcr[f] < 0.2;
-  const quiet = (f: number) => rms[f] < 0.04 * peak;
+  const voiced = (f) => rms[f] > 0.1 * peak && zcr[f] < 0.2;
+  const quiet = (f) => rms[f] < 0.04 * peak;
 
   let last = -1;
   for (let f = frames - 1; f >= 0; f--) if (voiced(f)) { last = f; break; }
@@ -49,7 +49,7 @@ export function trimTrailingNoise(samples: Float32Array, rate: number): Float32A
 }
 
 /** A 25 ms fade at the very end, so the clip doesn't stop with a click. */
-function fadeOut(samples: Float32Array, rate: number): Float32Array {
+function fadeOut(samples, rate) {
   const n = Math.min(samples.length, Math.round(rate * 0.025));
   for (let i = 0; i < n; i++) samples[samples.length - n + i] *= 1 - (i + 1) / n;
   return samples;

@@ -63,6 +63,10 @@ service cloud.firestore {
     match /rooms/{roomId}/chatMessages/{messageId} {
       allow write: if isNpcBot();
     }
+    // Spoken NPC clips made by the NPC voices script on the DM's PC (the DM's browser makes the others)
+    match /rooms/{roomId}/npcClips/{clipId} {
+      allow write: if isNpcBot();
+    }
     match /rooms/{roomId}/npcAi/{docId} {
       allow write: if isNpcBot();
     }

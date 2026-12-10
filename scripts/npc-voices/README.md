@@ -44,6 +44,21 @@ What this mode does differently: it skips the free-memory checks and never unloa
 
 Run only **one** copy at a time. Turn off the laptop's with `scripts\npc-voices\stop-windows.ps1` (and `uninstall-windows.ps1` so it doesn't start at sign-in), otherwise NPCs answer twice. A second copy on the same PC exits with "NPC voices is already running".
 
+## Voices on the PC
+
+With a local voice server running (default `http://127.0.0.1:7798`; `GET /health`, `POST /voices/design`, `POST /v1/audio/speech`), this script also reads NPC lines aloud, so the DM's browser doesn't have to. It is on by default in queue / always-on mode and off otherwise unless `NPC_VOICE_URL` is set. It only voices lines while the DM's **Spoken voices** setting is on.
+
+- **Per NPC voice**: the first time an NPC speaks, the script asks the server to design a voice from a short description built from the NPC's notes (gender, age, accent, deep or bright, pace, the DM's Voice and manner and Attitude), e.g. `Old dwarf man, American accent, gravelly, slow and dry. Weary but kind.` The voice id is made from the campaign and the mob (`npc-<campaign>-<mob>-<hash>`), so creature copies (Goblin A, B) share one voice. If the notes change, the description changes and the server makes the voice again.
+- **Hand-off**: the text line is posted first with `voicedBy: "pc"`. The DM's browser leaves that line alone for 30 seconds (`PC_VOICE_GRACE_MS` in `src/lib/npcSpeech/linePlan.mjs`). The PC writes the clip to `rooms/{roomId}/npcClips/{lineId}` (same format as the browser's: small MP3, base64) and sets the line's `audioUrl`. If the PC fails, the line is marked `voicedBy: "failed"` and the browser voices it at once; if the PC just stalls, the browser takes over when the 30 seconds are up.
+- **Left to the browser**: lines when the server is down, paused (HTTP 503, e.g. game mode) or still loading its model (the PC warms it up and the next lines are voiced on the PC); NPCs with a creature sound (goblin, dragon...), because those effects need the browser's audio engine; NPCs where the DM picked an ElevenLabs voice; Spanish lines; droid (Base64) beeps; silent languages (Mindspeech, Ward sign).
+- **Rules**: the Firestore rules must let the NPC account write `rooms/{roomId}/npcClips` (see `firestore.rules`).
+- **Status**: `http://127.0.0.1:7796` shows `voice`: the server state (healthy, paused, unreachable), how many lines were voiced, failures and the last error.
+- **Dry run** (no Firestore, no campaign): designs the voice, reads one line and saves the MP3 the players would get:
+  ```
+  node scripts/npc-voices/index.mjs --voice-test '{"name":"Old Brannoc","description":"gruff old dwarven barkeep","personality":{"voice":"gravelly, slow and dry","attitude":"weary but kind"}}' "Aye, the ale is cold." --out brannoc.mp3
+  ```
+- **Tests**: `npm run test:npc`
+
 ## Running by hand (any OS)
 
 ```
@@ -84,4 +99,5 @@ npm run npc-voices
 | `NPC_NEAR_DISTANCE` | `12` | How close (map %) counts as "next to" an NPC |
 | `NPC_UNLOAD_MINUTES` | `20` | Idle time before unloading the model (and releasing the queue hold) |
 | `NPC_MEMORY_QUIET_SECONDS` | `120` | How long a conversation with an NPC must be quiet before it's saved to the NPC's memory |
+| `NPC_VOICE_URL` | `http://127.0.0.1:7798` in queue mode, off otherwise | Local voice server; an empty value turns PC voices off |
 | `NPC_QUALITY_MIN_FREE_GB` / `NPC_FAST_MIN_FREE_GB` | `4` / `2.5` | Free memory needed for each model |

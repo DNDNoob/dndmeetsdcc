@@ -1618,6 +1618,9 @@ export interface ChatMessage {
   // NPC lines read aloud (made in the DM's browser, short-lived clips in Firestore npcClips/)
   audioUrl?: string;          // the real words
   audioScrambledUrl?: string; // the scrambled words, for players who don't know the language (may be the same clip)
+  // 'pc': the NPC voices script on the DM's PC is making this line's clip, so the DM's browser waits (PC_VOICE_GRACE_MS)
+  // before voicing it. 'failed': the PC couldn't, so the browser voices it now.
+  voicedBy?: 'pc' | 'failed';
 }
 
 /** Players can only talk to mobs this close to their crawler. */

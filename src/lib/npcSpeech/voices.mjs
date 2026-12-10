@@ -1,28 +1,17 @@
 // Spoken NPC voices: the voices each voice service offers, and how one is picked from an NPC's notes
-import { baseMobId, type Mob, type NpcSpeechVoice } from '@/lib/gameData';
+// Plain JavaScript (no build step) so the NPC voices script on the DM's PC can use it too. Types: voices.d.mts
+import { baseMobId } from '../npc/speakers.mjs';
 
 /** Where a line is read aloud, tried in this order: online services first, Kokoro in this browser last. */
-export type VoiceEngine = 'gemini' | 'groq' | 'elevenlabs' | 'kokoro';
-export const VOICE_ENGINES: { id: VoiceEngine; name: string }[] = [
+export const VOICE_ENGINES = [
   { id: 'gemini', name: 'Gemini' },
   { id: 'groq', name: 'Groq' },
   { id: 'elevenlabs', name: 'ElevenLabs' },
   { id: 'kokoro', name: 'Kokoro' },
 ];
-export const engineName = (id: VoiceEngine) => VOICE_ENGINES.find(e => e.id === id)?.name ?? id;
+export const engineName = (id) => VOICE_ENGINES.find(e => e.id === id)?.name ?? id;
 
-export interface CatalogVoice {
-  id: string;
-  name: string;
-  gender: 'man' | 'woman';
-  accent?: string;      // e.g. American, British
-  note?: string;        // how it sounds, e.g. "Gravelly"
-  deep?: boolean;       // suits gruff, old or big speakers
-  bright?: boolean;     // suits quick, young or small speakers
-  good?: boolean;       // Kokoro: the clearer voices, used when picking automatically
-}
-
-export const KOKORO_VOICES: CatalogVoice[] = [
+export const KOKORO_VOICES = [
   { id: 'af_heart', name: 'Heart', gender: 'woman', accent: 'American', good: true },
   { id: 'af_bella', name: 'Bella', gender: 'woman', accent: 'American', good: true, bright: true },
   { id: 'af_nicole', name: 'Nicole', gender: 'woman', accent: 'American', good: true },
@@ -54,7 +43,7 @@ export const KOKORO_VOICES: CatalogVoice[] = [
 ];
 
 // Gemini's prebuilt voices. Accent and manner come from the line's instructions, not the voice.
-export const GEMINI_VOICES: CatalogVoice[] = [
+export const GEMINI_VOICES = [
   { id: 'Algenib', name: 'Algenib', gender: 'man', note: 'Gravelly', deep: true },
   { id: 'Charon', name: 'Charon', gender: 'man', note: 'Informative', deep: true },
   { id: 'Orus', name: 'Orus', gender: 'man', note: 'Firm', deep: true },
@@ -87,7 +76,7 @@ export const GEMINI_VOICES: CatalogVoice[] = [
   { id: 'Laomedeia', name: 'Laomedeia', gender: 'woman', note: 'Upbeat', bright: true },
 ];
 
-export const GROQ_VOICES: CatalogVoice[] = [
+export const GROQ_VOICES = [
   { id: 'troy', name: 'Troy', gender: 'man', deep: true },
   { id: 'daniel', name: 'Daniel', gender: 'man' },
   { id: 'austin', name: 'Austin', gender: 'man', bright: true },
@@ -96,30 +85,29 @@ export const GROQ_VOICES: CatalogVoice[] = [
   { id: 'autumn', name: 'Autumn', gender: 'woman', bright: true },
 ];
 
-export const voiceLabel = (v: CatalogVoice) =>
+export const voiceLabel = (v) =>
   `${v.name} (${[v.accent, v.note, v.gender].filter(Boolean).join(' ')})`;
 
 /** Creature sounds: an effect put on any voice so a goblin squeaks and a dragon rumbles. */
-export interface CreatureSound { id: string; name: string; words: string[] }
-export const CREATURE_SOUNDS: CreatureSound[] = [
+export const CREATURE_SOUNDS = [
   { id: 'goblin', name: 'Goblin', words: ['goblin', 'goblins', 'kobold', 'imp', 'gremlin', 'gnome', 'hobgoblin'] },
   { id: 'tiny', name: 'Tiny', words: ['pixie', 'fairy', 'faerie', 'sprite', 'mouse', 'squirrel', 'chipmunk', 'hamster', 'cartoon', 'cartoonish'] },
   { id: 'giant', name: 'Giant', words: ['giant', 'ogre', 'troll', 'golem', 'titan', 'colossal', 'cyclops'] },
   { id: 'dragon', name: 'Dragon', words: ['dragon', 'dragons', 'wyrm', 'drake', 'wyvern', 'demon', 'devil', 'hydra'] },
   { id: 'ghost', name: 'Ghost', words: ['ghost', 'ghostly', 'spirit', 'wraith', 'specter', 'spectre', 'phantom', 'banshee', 'spectral', 'lich'] },
 ];
-export const creatureSoundName = (id?: string) => CREATURE_SOUNDS.find(c => c.id === id)?.name ?? 'None';
+export const creatureSoundName = (id) => CREATURE_SOUNDS.find(c => c.id === id)?.name ?? 'None';
 
 export const NPC_SPEED_MIN = 0.7;
 export const NPC_SPEED_MAX = 1.4;
 
-const hash = (s: string) => {
+const hash = (s) => {
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;
 };
 
-const has = (text: string, words: string[]) => words.some(w => new RegExp(`\\b${w}\\b`).test(text));
+export const has = (text, words) => words.some(w => new RegExp(`\\b${w}\\b`).test(text));
 
 const WOMAN = ['she', 'her', 'woman', 'lady', 'girl', 'queen', 'mother', 'grandmother', 'granny', 'witch', 'priestess', 'female', 'matron', 'wife', 'daughter', 'sister', 'madam', 'dame', 'princess', 'duchess', 'hag', 'crone', 'sorceress', 'barmaid', 'maiden'];
 const MAN = ['he', 'his', 'him', 'man', 'king', 'father', 'grandfather', 'boy', 'male', 'lord', 'sir', 'husband', 'son', 'brother', 'prince', 'duke', 'monk', 'priest', 'wizard', 'barkeep', 'guy', 'dude', 'bro'];
@@ -127,26 +115,14 @@ const BRITISH = ['posh', 'british', 'english', 'noble', 'lord', 'lady', 'royal',
 const DEEP = ['gruff', 'deep', 'growl', 'growls', 'rumbling', 'booming', 'orc', 'ogre', 'giant', 'troll', 'brute', 'menacing', 'gravelly', 'old', 'ancient', 'elderly', 'slow', 'dwarf', 'dwarven'];
 const QUICK = ['squeaky', 'goblin', 'kobold', 'nervous', 'excited', 'excitable', 'jittery', 'manic', 'child', 'young', 'pixie', 'gnome', 'fast', 'chatty', 'rambling', 'hyper', 'frantic', 'twitchy'];
 
-type VoiceMob = Pick<Mob, 'id' | 'name'> & Partial<Pick<Mob, 'description' | 'personality'>>;
+/** The notes an NPC's voice is worked out from, lowercased. */
+export const voiceNotes = (m) =>
+  [m.personality?.voice, m.name, m.description, m.personality?.attitude].filter(Boolean).join(' ').toLowerCase();
 
-/** What an NPC should sound like, worked out from its notes. Same NPC, same result. */
-export interface VoiceTraits {
-  gender: 'man' | 'woman';
-  british: boolean;
-  deep: boolean;
-  quick: boolean;
-  seed: number;
-  speed: number;
-  /** How to say it, for services that take directions (Gemini, Groq) */
-  manner: string;
-  /** Creature sound effect put on the clip, if any */
-  sound?: string;
-}
-
-export function voiceTraits(speakerId: string, mob: VoiceMob | undefined, pick?: NpcSpeechVoice): VoiceTraits {
+export function voiceTraits(speakerId, mob, pick) {
   const base = baseMobId(speakerId);
   const m = mob ?? { id: base, name: speakerId };
-  const text = [m.personality?.voice, m.name, m.description, m.personality?.attitude].filter(Boolean).join(' ').toLowerCase();
+  const text = voiceNotes(m);
   const seed = hash(base);
   const woman = has(text, WOMAN);
   const man = has(text, MAN);
@@ -178,7 +154,7 @@ export function voiceTraits(speakerId: string, mob: VoiceMob | undefined, pick?:
 }
 
 /** The catalog voice that best fits the traits. */
-export function fitVoice(catalog: CatalogVoice[], t: VoiceTraits, opts: { goodOnly?: boolean } = {}): CatalogVoice | undefined {
+export function fitVoice(catalog, t, opts = {}) {
   let pool = catalog.filter(v => v.gender === t.gender && (!opts.goodOnly || v.good));
   const accented = pool.filter(v => !v.accent || v.accent === (t.british ? 'British' : 'American'));
   if (accented.length) pool = accented;
@@ -189,7 +165,7 @@ export function fitVoice(catalog: CatalogVoice[], t: VoiceTraits, opts: { goodOn
 }
 
 /** The Kokoro voice for a speaker: the DM's pick, else one that fits its notes. */
-export function kokoroVoice(t: VoiceTraits, pick?: NpcSpeechVoice): string {
+export function kokoroVoice(t, pick) {
   if (pick?.voice && KOKORO_VOICES.some(v => v.id === pick.voice)) return pick.voice;
   return fitVoice(KOKORO_VOICES, t, { goodOnly: true })?.id ?? 'af_heart';
 }
