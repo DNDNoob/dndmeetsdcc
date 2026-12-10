@@ -1,15 +1,10 @@
 // Spoken NPC voice clips live in Firestore as small MP3s (rooms/{roomId}/npcClips/{id}), not in
 // Storage: Storage's free daily download allowance is shared with the maps and runs out.
-import { Mp3Encoder } from '@breezystack/lamejs';
 import { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
 import { db } from '@/lib/firebase';
+import { CLIP_RATE, CLIP_REF_PREFIX, floatToPcm16, pcmToClipBase64 } from './mp3.mjs';
 
-/** A chat line's audioUrl that points at a clip in Firestore instead of a web address. */
-export const CLIP_REF_PREFIX = 'npc-clip:';
-
-const CLIP_RATE = 22050;
-// Firestore documents top out at 1 MB, so long clips are squeezed harder
-const MAX_BASE64 = 900_000;
+export { CLIP_REF_PREFIX };
 
 const clipsPath = (roomId: string) => `rooms/${roomId}/npcClips`;
 
@@ -23,33 +18,7 @@ export async function compressClip(clip: Blob): Promise<string> {
   source.connect(ctx.destination);
   source.start();
   const samples = (await ctx.startRendering()).getChannelData(0);
-  const pcm = new Int16Array(samples.length);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-  }
-  for (const kbps of [40, 24, 16]) {
-    const b64 = toBase64(encodeMp3(pcm, kbps));
-    if (b64.length <= MAX_BASE64) return b64;
-  }
-  throw new Error('That line is too long to save as a voice clip');
-}
-
-function encodeMp3(pcm: Int16Array, kbps: number): Uint8Array {
-  const encoder = new Mp3Encoder(1, CLIP_RATE, kbps);
-  const parts: Uint8Array[] = [];
-  for (let i = 0; i < pcm.length; i += 1152) parts.push(encoder.encodeBuffer(pcm.subarray(i, i + 1152)));
-  parts.push(encoder.flush());
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.length; }
-  return out;
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(s);
+  return pcmToClipBase64(floatToPcm16(samples), CLIP_RATE);
 }
 
 /** Saves a clip and returns the reference to put on the chat line. */

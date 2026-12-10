@@ -5,12 +5,12 @@ import type { NpcSpeechVoice } from '@/lib/gameData';
 import type { NpcOnlineKeys } from '@/lib/npc/onlineLlm.mjs';
 import { speechEngine } from './engine';
 import { applyCreatureSound, hasCreatureSound } from './effects';
-import { trimTrailingNoise } from './trim';
+import { trimTrailingNoise } from './trim.mjs';
 import { wavBytes } from './droid';
 import {
   GEMINI_VOICES, GROQ_VOICES, VOICE_ENGINES, fitVoice, kokoroVoice,
   type CatalogVoice, type VoiceEngine, type VoiceTraits,
-} from './voices';
+} from './voices.mjs';
 
 // Model names change often: update them here when a service retires one. Each is tried in turn.
 const GEMINI_MODELS = ['gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview', 'gemini-2.5-flash-preview-tts'];

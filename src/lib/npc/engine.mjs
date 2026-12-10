@@ -84,8 +84,9 @@ export class NpcRoom {
    * @param {(...a: unknown[]) => void} [opts.log]
    * @param {(...a: unknown[]) => void} [opts.warn]
    * @param {(live: boolean) => void} [opts.onLiveChange]
+   * @param {{ claim(c: object): Promise<{ run(): Promise<void> } | null> }} [opts.voice]  PC voicing (scripts/npc-voices/pcvoice.mjs)
    */
-  constructor({ db, roomId, name, role, llm, config, log, warn, onLiveChange }) {
+  constructor({ db, roomId, name, role, llm, config, log, warn, onLiveChange, voice }) {
     this.db = db;
     this.id = roomId;
     this.name = name || roomId;
@@ -95,6 +96,7 @@ export class NpcRoom {
     this.log = log || (() => {});
     this.warn = warn || (() => {});
     this.onLiveChange = onLiveChange || (() => {});
+    this.voice = voice || null;
     this.path = `rooms/${roomId}`;
     this.live = false;
     this.gameLive = false;
@@ -1061,7 +1063,7 @@ export class NpcRoom {
     if (!text || !this.live || !this.enabled || this.settings.mutedAll || muted.includes(mob.id) || muted.includes(mob.sourceMobId)) return;
 
     const id = `chat-${Date.now()}-${randomHex()}`;
-    await setDoc(doc(this.db, `${this.path}/chatMessages/${id}`), {
+    const message = {
       id,
       authorType: 'npc',
       authorId: mob.id,
@@ -1077,7 +1079,13 @@ export class NpcRoom {
       mapId,
       x: placement.x,
       y: placement.y,
-    });
+    };
+    // The PC may voice the line: it is marked voicedBy 'pc' so the DM's browser waits for the PC's clip (see linePlan.mjs)
+    const voiceJob = this.voice
+      ? await this.voice.claim({ roomId: this.id, message, mob, settings: this.settings, crawlers: this.state.crawlers }).catch((e) => { this.warn(`[${this.name}] PC voice check failed:`, e.message); return null; })
+      : null;
+    await setDoc(doc(this.db, `${this.path}/chatMessages/${id}`), voiceJob ? { ...message, voicedBy: 'pc' } : message);
+    voiceJob?.run().catch((e) => this.warn(`[${this.name}] PC voice failed:`, e.message));
     this.lastNpcLineAt = Date.now();
     this.lastLineByNpc.set(mob.id, Date.now());
     if (this.convos.has(mob.id)) this.noteConvo(mob);

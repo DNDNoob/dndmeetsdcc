@@ -10,6 +10,9 @@
  * Setup (once):   node scripts/npc-voices/index.mjs --setup --dm <your in-game username>
  * Run:            node scripts/npc-voices/index.mjs           (or: npm run npc-voices)
  *
+ * Dry run of the PC voices (no Firestore):
+ *   node scripts/npc-voices/index.mjs --voice-test '<NPC json or @file.json>' "A line to say" [--out clip.mp3]
+ *
  * Reads the app's Firebase config (VITE_FIREBASE_*) from .env and its own settings from
  * .env.npc (written by --setup). See scripts/npc-voices/README.md.
  */
@@ -23,28 +26,23 @@ import { fileURLToPath } from 'url';
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, connectAuthEmulator } from 'firebase/auth';
 import {
-  initializeFirestore, collection, onSnapshot, query, where, getDocs, doc, setDoc, connectFirestoreEmulator,
+  initializeFirestore, collection, onSnapshot, query, where, getDocs, doc, setDoc, updateDoc, deleteDoc, connectFirestoreEmulator,
 } from 'firebase/firestore';
 import { NpcRoom, DEFAULT_NPC_CONFIG } from '../../src/lib/npc/engine.mjs';
 import { createKeepWarm } from './keepwarm.mjs';
+import { loadEnvFile, voiceUrlFromEnv } from './env.mjs';
+import { createPcVoicer, createVoiceClient } from './pcvoice.mjs';
+
+// Dry run of the PC voices: no Firebase, no campaigns (see voice-test.mjs)
+if (process.argv.includes('--voice-test')) {
+  const { runVoiceTest } = await import('./voice-test.mjs');
+  process.exit(await runVoiceTest(process.argv.slice(2)));
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
 
 // ── settings ─────────────────────────────────────────────────────────────────
-
-function loadEnvFile(file) {
-  if (!fs.existsSync(file)) return {};
-  const env = {};
-  for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t || t.startsWith('#')) continue;
-    const eq = t.indexOf('=');
-    if (eq === -1) continue;
-    env[t.slice(0, eq).trim()] = t.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
-  }
-  return env;
-}
 
 const NPC_ENV_FILE = path.join(ROOT, '.env.npc');
 const env = { ...loadEnvFile(path.join(ROOT, '.env')), ...loadEnvFile(NPC_ENV_FILE), ...process.env };
@@ -79,6 +77,9 @@ const ENGINE_CONFIG = {
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 const warn = (...args) => console.warn(new Date().toISOString(), ...args);
+
+// Local voice server (NPC_VOICE_URL): reads NPC lines aloud on this PC. Off unless set, except in queue / always-on mode.
+const VOICE_URL = voiceUrlFromEnv(env, CONFIG.viaQueue);
 
 // ── setup ────────────────────────────────────────────────────────────────────
 
@@ -291,6 +292,20 @@ function setKeepAwake(on) {
 // ── campaigns ────────────────────────────────────────────────────────────────
 
 const rooms = new Map();
+
+// PC voices: clips go in rooms/{roomId}/npcClips (same format the DM's browser saves), then the chat line points at them
+const voiceClient = createVoiceClient({ url: VOICE_URL });
+const CLIP_LIFETIME_MS = 15 * 60_000;
+const pcVoicer = createPcVoicer({
+  client: voiceClient, log, warn,
+  writeClip: (roomId, clipId, data) => setDoc(doc(db, `rooms/${roomId}/npcClips/${clipId}`), data),
+  updateMessage: (roomId, messageId, fields) => updateDoc(doc(db, `rooms/${roomId}/chatMessages/${messageId}`), fields),
+  // Clips nobody will play any more (the DM's browser does this too when it is open)
+  sweep: async (roomId) => {
+    const old = await getDocs(query(collection(db, `rooms/${roomId}/npcClips`), where('createdAt', '<', Date.now() - CLIP_LIFETIME_MS)));
+    await Promise.all(old.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+  },
+});
 function onRoomsChanged() {
   setKeepAwake([...rooms.values()].some((r) => r.live));
   keepWarm.onRoomsChanged();
@@ -314,6 +329,14 @@ async function writePresence(extra = {}) {
     setDoc(doc(db, `rooms/${id}/npcAi/pc`), data, { merge: true }).catch((e) => warn(`presence for ${id}:`, e.message))));
 }
 
+/** healthy / paused / unreachable, from the last health check (up to 30 s old) */
+function voiceState() {
+  const s = voiceClient.status();
+  if (s.ok === undefined) return 'unknown';
+  if (!s.ok) return 'unreachable';
+  return s.paused ? `paused (${s.paused})` : 'healthy';
+}
+
 function startStatusServer() {
   statusServer = http.createServer((req, res) => {
     res.setHeader('Content-Type', 'application/json');
@@ -321,6 +344,9 @@ function startStatusServer() {
       ok: true, host: os.hostname(), viaQueue: CONFIG.viaQueue, ollamaUrl: CONFIG.ollamaUrl,
       models: lastModels ?? [],
       keepWarm: keepWarm.status(),
+      voice: voiceClient.enabled
+        ? { ...voiceClient.status(), state: voiceState(), voiced: pcVoicer.stats.voiced, failed: pcVoicer.stats.failed, lastVoicedAt: pcVoicer.stats.lastVoicedAt ? new Date(pcVoicer.stats.lastVoicedAt).toISOString() : null, lastError: pcVoicer.stats.lastError ?? voiceClient.status().lastError }
+        : { enabled: false },
       rooms: [...rooms.entries()].map(([id, r]) => ({ id, name: r.name, live: !!r.live })),
       startedAt: new Date(startedAt).toISOString(),
     }));
@@ -356,6 +382,11 @@ async function main() {
   const dmUid = profiles.docs[0].id;
   log(`Serving campaigns run by ${dmUsername}`);
 
+  if (voiceClient.enabled) {
+    const h = await voiceClient.health({ force: true });
+    log(h.ok ? `Voice server is running at ${VOICE_URL}${h.paused ? ` (paused: ${h.paused})` : ''}` : `Voice server isn't answering at ${VOICE_URL}; the browser voices lines until it is`);
+  }
+
   const ollamaUp = await loadedModels();
   log(ollamaUp === null ? `Warning: Ollama isn't answering at ${CONFIG.ollamaUrl}` : `Ollama is running at ${CONFIG.ollamaUrl}`);
   if (CONFIG.viaQueue) log('Queue mode: the job queue manages memory; models are never unloaded from here');
@@ -366,7 +397,7 @@ async function main() {
       if (!rooms.has(d.id)) {
         rooms.set(d.id, new NpcRoom({
           db, roomId: d.id, name: d.data().name || d.id, role: 'laptop', llm: laptopLlm(),
-          config: ENGINE_CONFIG, log, warn, onLiveChange: onRoomsChanged,
+          config: ENGINE_CONFIG, log, warn, onLiveChange: onRoomsChanged, voice: voiceClient.enabled ? pcVoicer : undefined,
         }));
         log(`Watching campaign "${d.data().name || d.id}"`);
       }

@@ -14,7 +14,8 @@
     "link-content": "node scripts/link-content-publish.mjs",
     "predeploy": "npm run build",
     "deploy": "gh-pages -d dist",
-    "npc-voices": "node scripts/npc-voices/index.mjs"
+    "npc-voices": "node scripts/npc-voices/index.mjs",
+    "test:npc": "node --test scripts/npc-voices/pcvoice.test.mjs src/lib/npcSpeech/linePlan.test.mjs"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",

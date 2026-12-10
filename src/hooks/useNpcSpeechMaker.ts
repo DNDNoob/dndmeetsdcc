@@ -8,33 +8,18 @@ import {
   type NpcGeneratedPersonality,
   type NpcSpeechVoice,
 } from '@/lib/gameData';
-import { TELEPATHIC_LANGUAGE_ID, crawlerUnderstands, scrambleText } from '@/lib/languages';
-import { GESTURE_LANGUAGE_IDS } from '@/lib/languageList.mjs';
+import { audioFields, isFreshLine, pcGraceEnd, pcVoicing, planLineSpeech } from '@/lib/npcSpeech/linePlan.mjs';
 import { droidClip } from '@/lib/npcSpeech/droid';
 import type { NpcOnlineKeys } from '@/lib/npc/onlineLlm.mjs';
 import { speechEngine } from '@/lib/npcSpeech/engine';
 import { saveClip, sweepClips } from '@/lib/npcSpeech/clipStore';
 import { reportVoiceProblem, speakLine } from '@/lib/npcSpeech/providers';
-import { voiceTraits } from '@/lib/npcSpeech/voices';
+import { voiceTraits } from '@/lib/npcSpeech/voices.mjs';
 
-// Lines are only read aloud while they're fresh; the clips are deleted soon after
-const FRESH_MS = 60_000;
+// Lines are only read aloud while they're fresh (FRESH_MS); the clips are deleted soon after
 const CLIP_LIFETIME_MS = 15 * 60_000;
 const SWEEP_EVERY_MS = 5 * 60_000;
-// Spoken to the mind or in signs: nothing to hear
-const SILENT_LANGUAGES = [TELEPATHIC_LANGUAGE_ID, 'ward-sign'];
-// Machines: beeps and whistles made in this browser, for everyone
-const DROID_LANGUAGES = ['base64'];
-
-/** What gets read aloud: no *actions*, emoji or stray symbols. */
-export const speakableText = (text: string): string =>
-  text
-    .replace(/\*[^*]*\*/g, ' ')
-    .replace(/[\p{Extended_Pictographic}\u{FE0F}]/gu, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const hasWords = (text: string) => /\p{L}/u.test(text);
+// Which lines are voiced, and as what, is decided in linePlan.mjs (shared with the NPC voices script on the DM's PC)
 
 interface NpcSpeechMakerOptions {
   roomId: string | null | undefined;
@@ -54,6 +39,8 @@ interface NpcSpeechMakerOptions {
  * Groq, then ElevenLabs, as each runs out) or by Kokoro in this browser, saved in the database as a
  * short clip and linked on the chat line, so every player's device can play it.
  * Players who don't know the line's language get a clip of the scrambled words instead.
+ * Lines the NPC voices script on the DM's PC is voicing (voicedBy: 'pc') are left alone until its grace period
+ * is over; if no clip has arrived by then, this browser voices them.
  */
 export function useNpcSpeechMaker(opts: NpcSpeechMakerOptions) {
   const { roomId, isDm, enabled, messages } = opts;
@@ -62,6 +49,8 @@ export function useNpcSpeechMaker(opts: NpcSpeechMakerOptions) {
   const [active, setActive] = useState(false);
   const activeSince = useRef(0);
   const started = useRef(new Set<string>());
+  // Bumped when a line the PC was voicing runs out of grace, so the lines are looked at again
+  const [recheck, setRecheck] = useState(0);
 
   // Only one tab per browser makes clips
   useEffect(() => {
@@ -120,51 +109,36 @@ export function useNpcSpeechMaker(opts: NpcSpeechMakerOptions) {
   useEffect(() => {
     if (!active || !roomId) return;
     const now = Date.now();
+    let wake = Infinity;
     for (const m of messages) {
       if (m.authorType !== 'npc' || m.translationOf || m.audioUrl || started.current.has(m.id)) continue;
       const at = m.createdAt ?? 0;
-      if (at < now - FRESH_MS || at < activeSince.current - 15_000) continue;
-      if (m.language && SILENT_LANGUAGES.includes(m.language)) continue;
-      const words = speakableText(m.text);
-      if (!hasWords(words)) continue;
+      if (!isFreshLine(m, now, activeSince.current)) continue;
+      const { crawlers } = optsRef.current;
+      const plan = planLineSpeech(m, crawlers);
+      if (!plan) continue;
+      // The PC is making this one: wait for its clip, then take over if it doesn't come
+      if (pcVoicing(m, now)) { wake = Math.min(wake, pcGraceEnd(m)); continue; }
       started.current.add(m.id);
 
-      const { mobs, crawlers, personalities, voicePicks, keys, onAttachAudio } = optsRef.current;
+      const { mobs, personalities, voicePicks, keys, onAttachAudio } = optsRef.current;
       const mob = mobs.find(x => x.id === baseMobId(m.authorId));
       const speaker = mob ? withNpcPersonality({ ...mob, id: m.authorId, name: m.authorName }, personalities) : undefined;
       const pick = voicePicks?.[baseMobId(m.authorId)];
       const traits = voiceTraits(m.authorId, speaker, pick);
-      const lang = m.language;
-      // Beast, Plant and Dead: players who don't know the language see what the speaker does, and hear nothing
-      let scrambled = lang && !GESTURE_LANGUAGE_IDS.includes(lang) && crawlers.some(c => !crawlerUnderstands(c, lang)) ? speakableText(scrambleText(words, lang)) : '';
-      // Real languages (Spanish) sound the same to everyone: one clip
-      const sameForAll = scrambled === words;
-      if (sameForAll) scrambled = '';
-      // Nobody in the party knows it: everyone, the DM too, hears the scrambled words (one clip, not two)
-      const nobodyKnows = !!scrambled && !crawlers.some(c => crawlerUnderstands(c, lang));
+      const { words } = plan;
 
       const clip = async (text: string, suffix: string) => {
         const clip = await speakLine({ text, traits, pick }, keys);
         return saveClip(roomId, `${m.id}${suffix}`, clip.blob, at);
       };
       const attach = async (): Promise<Pick<ChatMessage, 'audioUrl' | 'audioScrambledUrl'>> => {
-        if (lang && DROID_LANGUAGES.includes(lang)) {
+        if (plan.mode === 'droid') {
           const ref = await saveClip(roomId, m.id, droidClip(words), at);
           return { audioUrl: ref, audioScrambledUrl: ref };
         }
-        if (sameForAll) {
-          const ref = await clip(words, '');
-          return { audioUrl: ref, audioScrambledUrl: ref };
-        }
-        if (nobodyKnows && hasWords(scrambled)) {
-          const ref = await clip(scrambled, '-scrambled');
-          return { audioUrl: ref, audioScrambledUrl: ref };
-        }
-        const [audioUrl, audioScrambledUrl] = await Promise.all([
-          clip(words, ''),
-          hasWords(scrambled) ? clip(scrambled, '-scrambled') : undefined,
-        ]);
-        return { audioUrl, audioScrambledUrl };
+        const refs = await Promise.all(plan.clips.map(c => clip(c.text, c.suffix)));
+        return audioFields(plan, Object.fromEntries(plan.clips.map((c, i) => [c.suffix, refs[i]])));
       };
       void (async () => {
         try {
@@ -176,5 +150,9 @@ export function useNpcSpeechMaker(opts: NpcSpeechMakerOptions) {
         }
       })();
     }
-  }, [active, roomId, messages]);
+    if (wake < Infinity) {
+      const t = setTimeout(() => setRecheck(n => n + 1), Math.max(0, wake - Date.now()) + 50);
+      return () => clearTimeout(t);
+    }
+  }, [active, roomId, messages, recheck]);
 }
